@@ -2515,6 +2515,26 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
         ) ?: anchorIdx
     }
 
+    fun formatRailDayIndexDate(dayIdx: Int): String {
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_MONTH, -7 + dayIdx)
+        return "%02d.%02d.%04d".format(
+            cal.get(java.util.Calendar.DAY_OF_MONTH),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.YEAR)
+        )
+    }
+
+    val weeklyDayLessonsMap = remember(weeklyRows) {
+        weeklyRows.filterIsInstance<WeeklyScheduleRow.LessonRow>()
+            .groupBy({ it.dateFormatted }, { it.lesson })
+    }
+
+    val fullWeeklyDayLessonsMap = remember(fullWeeklyRows) {
+        fullWeeklyRows.filterIsInstance<FullWeeklyRow.LessonRow>()
+            .groupBy({ it.weekNum to it.dayOfWeek }, { it.lesson })
+    }
+
     LaunchedEffect(weeklyScrollScheduleEnabled, isSessionMode, weeklyRows) {
         if (weeklyScrollScheduleEnabled && !isSessionMode && weeklyRows.isNotEmpty()) {
             snapshotFlow { scheduleListState.firstVisibleItemIndex to scheduleListState.isScrollInProgress }
@@ -2617,9 +2637,6 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
             val type = object : com.google.gson.reflect.TypeToken<List<Note>>() {}.type
             com.google.gson.Gson().fromJson<List<Note>>(notesPrefs.getString("notes_data", "[]"), type) ?: emptyList()
         } catch (e: Exception) { emptyList() }
-    }
-    val subjectsWithNotes = remember(allScheduleNotes) {
-        allScheduleNotes.map { it.subject }.toSet()
     }
 
     val hasSportLessonToday = remember(filteredLessons) {
@@ -3493,10 +3510,20 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                             val matchedDayIdx = remember(row.weekNum, row.dayOfWeek, selectedDayIndex) {
                                 findRailDayIndexForFullWeek(row.weekNum, row.dayOfWeek, selectedDayIndex)
                             }
-                            val matchedNotePreview = remember(allScheduleNotes, displayLesson.title, row.isTodayDay) {
-                                val forSubject = allScheduleNotes.filter { it.subject.equals(displayLesson.title, ignoreCase = true) }
-                                val pinned = forSubject.firstOrNull { it.isPinned }
-                                pinned?.text
+                            val matchedDateFormatted = remember(matchedDayIdx) {
+                                formatRailDayIndexDate(matchedDayIdx)
+                            }
+                            val dayLessonsForPair = fullWeeklyDayLessonsMap[row.weekNum to row.dayOfWeek].orEmpty()
+                            val matchedNotePreview = remember(
+                                allScheduleNotes,
+                                displayLesson.title,
+                                displayLesson.startTime,
+                                displayLesson.lessonType,
+                                displayLesson.subgroup,
+                                matchedDateFormatted,
+                                dayLessonsForPair
+                            ) {
+                                findLessonNotePreview(allScheduleNotes, displayLesson, matchedDateFormatted, dayLessonsForPair)
                             }
                             MinLessonCard(
                                 lesson = displayLesson,
@@ -3505,7 +3532,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                                 MinBorder = MinBorder,
                                 MinAccent = MinAccent,
                                 MinCardBg = MinCardBg,
-                                hasNotes = subjectsWithNotes.contains(displayLesson.title),
+                                hasNotes = matchedNotePreview != null,
                                 notePreview = matchedNotePreview,
                                 isDarkTheme = isDarkTheme,
                                 currentTimeMillis = currentTimeMillis,
@@ -3618,11 +3645,17 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                         } else {
                             row.lesson
                         }
-                        val matchedNotePreview = remember(allScheduleNotes, displayLesson.title, row.dateFormatted) {
-                            val forSubject = allScheduleNotes.filter { it.subject.equals(displayLesson.title, ignoreCase = true) }
-                            val exactDay = forSubject.firstOrNull { it.date == row.dateFormatted }
-                            val pinned = forSubject.firstOrNull { it.isPinned }
-                            (exactDay ?: pinned)?.text
+                        val dayLessonsForDate = weeklyDayLessonsMap[row.dateFormatted].orEmpty()
+                        val matchedNotePreview = remember(
+                            allScheduleNotes,
+                            displayLesson.title,
+                            displayLesson.startTime,
+                            displayLesson.lessonType,
+                            displayLesson.subgroup,
+                            row.dateFormatted,
+                            dayLessonsForDate
+                        ) {
+                            findLessonNotePreview(allScheduleNotes, displayLesson, row.dateFormatted, dayLessonsForDate)
                         }
                         MinLessonCard(
                             lesson = displayLesson,
@@ -3631,7 +3664,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                             MinBorder = MinBorder,
                             MinAccent = MinAccent,
                             MinCardBg = MinCardBg,
-                            hasNotes = subjectsWithNotes.contains(displayLesson.title),
+                            hasNotes = matchedNotePreview != null,
                             notePreview = matchedNotePreview,
                             isDarkTheme = isDarkTheme,
                             currentTimeMillis = currentTimeMillis,
@@ -3697,7 +3730,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
             }
         } else {
             filteredLessons.forEachIndexed { idx, lesson ->
-                item {
+                item(key = "${selectedDateFormatted}_${idx}_${lesson.title}_${lesson.startTime}_${lesson.lessonType}_${lesson.subgroup}") {
                     val parallaxDepth = 1f + (idx % 3) * 0.35f
                     Box(
                         modifier = Modifier
@@ -3711,11 +3744,16 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                                 }
                             }
                     ) {
-                        val matchedNotePreview = remember(allScheduleNotes, lesson.title, selectedDateFormatted) {
-                            val forSubject = allScheduleNotes.filter { it.subject.equals(lesson.title, ignoreCase = true) }
-                            val exactDay = forSubject.firstOrNull { it.date == selectedDateFormatted }
-                            val pinned = forSubject.firstOrNull { it.isPinned }
-                            (exactDay ?: pinned)?.text
+                        val matchedNotePreview = remember(
+                            allScheduleNotes,
+                            lesson.title,
+                            lesson.startTime,
+                            lesson.lessonType,
+                            lesson.subgroup,
+                            selectedDateFormatted,
+                            filteredLessons
+                        ) {
+                            findLessonNotePreview(allScheduleNotes, lesson, selectedDateFormatted, filteredLessons)
                         }
                         MinLessonCard(
                             lesson = lesson,
@@ -3724,7 +3762,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                             MinBorder = MinBorder,
                             MinAccent = MinAccent,
                             MinCardBg = MinCardBg,
-                            hasNotes = subjectsWithNotes.contains(lesson.title),
+                            hasNotes = matchedNotePreview != null,
                             notePreview = matchedNotePreview,
                             isDarkTheme = isDarkTheme,
                             currentTimeMillis = currentTimeMillis,
@@ -3817,6 +3855,9 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
         var targetTimeStr by remember(targetLesson) {
             mutableStateOf(targetLesson.startTime.ifBlank { "09:00" })
         }
+        var targetLessonTypeStr by remember(targetLesson) {
+            mutableStateOf(targetLesson.lessonType)
+        }
 
         Dialog(onDismissRequest = { noteLessonToAdd = null }) {
             Column(
@@ -3863,6 +3904,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                                     AppHapticManager.playClick()
                                     targetDateStr = nextLessonTarget.dateFormatted
                                     targetTimeStr = nextLessonTarget.timeFormatted
+                                    targetLessonTypeStr = nextLessonTarget.lessonType
                                 }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3888,6 +3930,7 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                                 AppHapticManager.playClick()
                                 targetDateStr = currentDayStr
                                 targetTimeStr = targetLesson.startTime.ifBlank { "09:00" }
+                                targetLessonTypeStr = targetLesson.lessonType
                             }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3966,10 +4009,10 @@ fun MinScheduleScreen(MinBg: Color, actualBg: Color, MinCardBg: Color, MinBorder
                             .clickable(enabled = noteText.isNotBlank()) {
                                 AppHapticManager.playClick()
                                 val resolvedType = when {
-                                    targetLesson.lessonType.contains("ЛР", true) -> "ЛР"
-                                    targetLesson.lessonType.contains("ПЗ", true) -> "ПЗ"
-                                    targetLesson.lessonType.contains("ЛК", true) -> "ЛК"
-                                    else -> targetLesson.lessonType.take(4).trim()
+                                    targetLessonTypeStr.contains("ЛР", true) -> "ЛР"
+                                    targetLessonTypeStr.contains("ПЗ", true) -> "ПЗ"
+                                    targetLessonTypeStr.contains("ЛК", true) -> "ЛК"
+                                    else -> targetLessonTypeStr.take(4).trim()
                                 }
                                 val newNote = Note(
                                     subject = targetLesson.title,
@@ -5399,6 +5442,93 @@ data class Note(
     val calendarEventId: Long? = null,
     val reminderAtMillis: Long? = null
 )
+
+private fun normalizeNoteLessonType(raw: String?): String {
+    val upper = raw.orEmpty().trim().uppercase()
+    return when {
+        upper.contains("ЛР") || upper.contains("ЛАБ") -> "ЛР"
+        upper.contains("ПЗ") || upper.contains("ПРАК") || upper.contains("СЕМИНАР") -> "ПЗ"
+        upper.contains("ЛК") || upper.contains("ЛЕКЦ") -> "ЛК"
+        else -> upper
+    }
+}
+
+private fun parseNoteTimeMinutesOrNull(raw: String?): Int? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val parts = trimmed.split(":")
+    if (parts.size < 2) return null
+    val h = parts[0].trim().toIntOrNull() ?: return null
+    val m = parts[1].trim().toIntOrNull() ?: return null
+    return h * 60 + m
+}
+
+/**
+ * Matches a schedule lesson card to notes strictly for that subject, date, and (when specified)
+ * pair time or lesson type. Unlinked ("Общее") notes and pinned notes on other dates never bleed across.
+ */
+fun findLessonNotePreview(
+    notes: List<Note>,
+    lesson: Lesson,
+    dateFormatted: String,
+    dayLessons: List<Lesson>
+): String? {
+    val lessonSubject = lesson.title.trim()
+    if (lessonSubject.isBlank() || dateFormatted.isBlank()) return null
+
+    val sameDaySubjectNotes = notes.filter { note ->
+        val noteSubj = note.subject.trim()
+        noteSubj.isNotBlank() &&
+            !noteSubj.equals("Общее", ignoreCase = true) &&
+            !noteSubj.equals("Все", ignoreCase = true) &&
+            noteSubj.equals(lessonSubject, ignoreCase = true) &&
+            note.date.trim() == dateFormatted.trim()
+    }
+    if (sameDaySubjectNotes.isEmpty()) return null
+
+    val sameSubjectDayLessons = dayLessons.filter {
+        it.title.trim().equals(lessonSubject, ignoreCase = true)
+    }
+    val lessonTimeMin = parseNoteTimeMinutesOrNull(lesson.startTime)
+    val lessonTypeShort = normalizeNoteLessonType(lesson.lessonType)
+
+    val matchingNotes = sameDaySubjectNotes.filter { note ->
+        val noteTimeMin = parseNoteTimeMinutesOrNull(note.time)
+        val noteTypeShort = normalizeNoteLessonType(note.lessonType)
+
+        val matchesAnyTimeToday = noteTimeMin != null &&
+            sameSubjectDayLessons.any { parseNoteTimeMinutesOrNull(it.startTime) == noteTimeMin }
+        val matchesAnyTypeToday = noteTypeShort.isNotBlank() &&
+            sameSubjectDayLessons.any { normalizeNoteLessonType(it.lessonType) == noteTypeShort }
+
+        when {
+            matchesAnyTimeToday -> {
+                if (lessonTimeMin != noteTimeMin) return@filter false
+                if (noteTypeShort.isNotBlank()) {
+                    val sameTimeMatchesType = sameSubjectDayLessons.any {
+                        parseNoteTimeMinutesOrNull(it.startTime) == noteTimeMin &&
+                            normalizeNoteLessonType(it.lessonType) == noteTypeShort
+                    }
+                    !sameTimeMatchesType || lessonTypeShort == noteTypeShort
+                } else {
+                    true
+                }
+            }
+            matchesAnyTypeToday -> {
+                lessonTypeShort == noteTypeShort
+            }
+            else -> {
+                noteTypeShort.isBlank() || lessonTypeShort.isBlank() || lessonTypeShort == noteTypeShort
+            }
+        }
+    }
+
+    return matchingNotes
+        .sortedByDescending { it.isPinned }
+        .firstOrNull()
+        ?.text
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+}
 
 data class AcademicMarkInfo(
     val mark: Int,
@@ -10484,7 +10614,7 @@ fun MinNotesScreen(MinBg: Color, MinCardBg: Color, MinBorder: Color, MinTextPrim
 
     fun saveNotes(list: List<Note>) { notes = list; prefs.edit().putString("notes_data", gson.toJson(list)).apply() }
 
-    val allSubjects = remember(predefinedSubjects) { predefinedSubjects.ifEmpty { listOf("Общее") } }
+    val allSubjects = remember(predefinedSubjects) { listOf("Общее") + predefinedSubjects.filter { it != "Общее" } }
     val subjects = remember(notes, allSubjects) {
         val list = mutableListOf("Все")
         if (notes.any { it.isPinned }) list.add("Закрепленные")
@@ -11715,7 +11845,7 @@ fun MinNotesScreen(MinBg: Color, MinCardBg: Color, MinBorder: Color, MinTextPrim
                 newReminderCustomMode = false
                 showReminderModeOptions = false
                 newNoteLessonType = if (selectedLessonTypeFilter != "Все") selectedLessonTypeFilter else ""
-                newNoteSubject = if (selectedSubject != "Все" && selectedSubject != "Закрепленные" && selectedSubject != "События") selectedSubject else allSubjects.firstOrNull() ?: "Общее"
+                newNoteSubject = if (selectedSubject != "Все" && selectedSubject != "Закрепленные" && selectedSubject != "События") selectedSubject else "Общее"
                 val nextTarget = findNextLessonForSubject(context, selectedGroup, newNoteSubject)
                 if (nextTarget != null) {
                     selectedDay = nextTarget.day
