@@ -13920,9 +13920,101 @@ fun MinCustomizationView(
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val context = androidx.compose.ui.platform.LocalContext.current
+    val customPrefs = androidx.compose.runtime.remember { context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE) }
+    var savedCustomPalettesStr by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(customPrefs.getString("saved_palettes", "") ?: "") }
+    val savedCustomPalettes = androidx.compose.runtime.remember(savedCustomPalettesStr) {
+        savedCustomPalettesStr.split(";").filter { it.isNotEmpty() }.mapNotNull {
+            try {
+                val parts = it.split(",")
+                Pair(Color(parts[0].toULong()), Color(parts[1].toULong()))
+            } catch (e: Exception) { null }
+        }
+    }
+    var paletteIndexToDelete by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
     var showPrimaryStrip by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showBackgroundStrip by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAccentStrip by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    androidx.activity.compose.BackHandler(enabled = paletteIndexToDelete != null) {
+        paletteIndexToDelete = null
+    }
+
+    if (paletteIndexToDelete != null) {
+        val targetIndex = paletteIndexToDelete!!
+        val deleteDialogBg = if (MinTextPrimary.luminance() > 0.5f) AppleTokens.Tile2 else AppleTokens.CanvasWhite
+
+        Dialog(onDismissRequest = { paletteIndexToDelete = null }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(elevation = if (isDarkTheme) 24.dp else 12.dp, shape = RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(deleteDialogBg)
+                    .border(1.dp, MinBorder, RoundedCornerShape(24.dp))
+                    .padding(22.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Удалить сочетание цветов?",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MinTextPrimary
+                        )
+                        Text(
+                            "Вы уверены, что хотите удалить это сохранённое сочетание цветов?",
+                            fontSize = 14.sp,
+                            color = MinTextSecondary,
+                            lineHeight = 19.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                AppHapticManager.playClick()
+                                paletteIndexToDelete = null
+                            },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MinTextPrimary.copy(alpha = 0.08f),
+                                contentColor = MinTextPrimary
+                            )
+                        ) {
+                            Text("Отмена", fontWeight = FontWeight.Bold)
+                        }
+
+                        Button(
+                            onClick = {
+                                AppHapticManager.playClick()
+                                val updatedStr = savedCustomPalettes
+                                    .filterIndexed { idx, _ -> idx != targetIndex }
+                                    .joinToString(";") { "${it.first.value},${it.second.value}" }
+                                customPrefs.edit().putString("saved_palettes", updatedStr).apply()
+                                savedCustomPalettesStr = updatedStr
+                                paletteIndexToDelete = null
+                            },
+                            modifier = Modifier.weight(1.1f).height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFF3B30),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Удалить", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (showPrimaryStrip) {
         ColorPickerDialog(
@@ -14014,18 +14106,13 @@ fun MinCustomizationView(
             Text("Сочетания цветов", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = MinTextSecondary)
             Spacer(modifier = Modifier.height(16.dp))
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                val context = androidx.compose.ui.platform.LocalContext.current
-                val customPrefs = remember { context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE) }
-                var savedCustomPalettesStr by remember { mutableStateOf(customPrefs.getString("saved_palettes", "") ?: "") }
-                val savedCustomPalettes = remember(savedCustomPalettesStr) {
-                    savedCustomPalettesStr.split(";").filter { it.isNotEmpty() }.mapNotNull { 
-                        try {
-                            val parts = it.split(",")
-                            Pair(Color(parts[0].toULong()), Color(parts[1].toULong()))
-                        } catch (e: Exception) { null }
+                val baseViewConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
+                val veryLongPressViewConfig = androidx.compose.runtime.remember(baseViewConfig) {
+                    object : androidx.compose.ui.platform.ViewConfiguration by baseViewConfig {
+                        override val longPressTimeoutMillis: Long get() = 1100L
                     }
                 }
-                
+
                 Box(
                     modifier = Modifier
                         .size(60.dp)
@@ -14041,21 +14128,31 @@ fun MinCustomizationView(
                     Icon(Icons.Outlined.Add, contentDescription = "Add custom", tint = MinTextPrimary)
                 }
 
-                savedCustomPalettes.forEach { palette ->
-                    Box(
-                        modifier = Modifier
-                            .size(60.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.second)
-                            .border(1.dp, MinTextSecondary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                AppHapticManager.playClick()
-                                onPrimaryColorChange(palette.first)
-                                onBackgroundColorChange(palette.second)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(modifier = Modifier.size(24.dp).clip(CircleShape).background(palette.first))
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalViewConfiguration provides veryLongPressViewConfig
+                ) {
+                    savedCustomPalettes.forEachIndexed { index, palette ->
+                        Box(
+                            modifier = Modifier
+                                .size(60.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.second)
+                                .border(1.dp, MinTextSecondary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        AppHapticManager.playClick()
+                                        onPrimaryColorChange(palette.first)
+                                        onBackgroundColorChange(palette.second)
+                                    },
+                                    onLongClick = {
+                                        AppHapticManager.playClick()
+                                        paletteIndexToDelete = index
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(modifier = Modifier.size(24.dp).clip(CircleShape).background(palette.first))
+                        }
                     }
                 }
 
