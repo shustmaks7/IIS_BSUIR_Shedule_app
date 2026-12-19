@@ -688,6 +688,357 @@ fun ParticleTrailLayer(isDarkTheme: Boolean, particleSizeMultiplier: Float, cust
     }
 }
 
+private class SnowflakeState(
+    var xNorm: Float,
+    var yNorm: Float,
+    val radiusDp: Float,
+    val speedNorm: Float,
+    val driftAmpNorm: Float,
+    val driftFreq: Float,
+    val phase: Float,
+    val alpha: Float,
+    val isCrystal: Boolean
+)
+
+@Composable
+fun SnowfallOverlay(
+    amount: Float,
+    sizeMultiplier: Float = 1.0f,
+    speedMultiplier: Float = 1.0f,
+    targetFps: Int = 60,
+    isLightBackground: Boolean,
+    isPhotoBackground: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val maxFlakes = 160
+    val flakes = remember {
+        val rnd = kotlin.random.Random(20261219)
+        List(maxFlakes) {
+            SnowflakeState(
+                xNorm = rnd.nextFloat(),
+                yNorm = rnd.nextFloat(),
+                radiusDp = 1.6f + rnd.nextFloat() * 3.0f,
+                speedNorm = 0.045f + rnd.nextFloat() * 0.095f,
+                driftAmpNorm = 0.008f + rnd.nextFloat() * 0.022f,
+                driftFreq = 0.55f + rnd.nextFloat() * 1.15f,
+                phase = rnd.nextFloat() * (Math.PI.toFloat() * 2f),
+                alpha = 0.48f + rnd.nextFloat() * 0.42f,
+                isCrystal = rnd.nextFloat() < 0.22f
+            )
+        }
+    }
+    var frameTick by remember { mutableStateOf(0L) }
+    var elapsedSec by remember { mutableStateOf(0f) }
+    val currentSpeed by rememberUpdatedState(speedMultiplier.coerceIn(0.2f, 4.0f))
+    val currentTargetFps by rememberUpdatedState(targetFps.coerceIn(10, 120))
+
+    LaunchedEffect(Unit) {
+        var lastUpdateNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastUpdateNanos == 0L) {
+                    lastUpdateNanos = nanos
+                } else {
+                    val minFrameIntervalNanos = 1_000_000_000L / currentTargetFps.toLong()
+                    val elapsedNanos = nanos - lastUpdateNanos
+                    if (elapsedNanos >= minFrameIntervalNanos) {
+                        val dt = (elapsedNanos / 1_000_000_000f).coerceIn(0f, 0.1f)
+                        val scaledDt = dt * currentSpeed
+                        elapsedSec += scaledDt
+                        for (f in flakes) {
+                            f.yNorm += f.speedNorm * scaledDt
+                            if (f.yNorm > 1.04f) {
+                                f.yNorm = -0.04f
+                            }
+                        }
+                        lastUpdateNanos = nanos
+                        frameTick = nanos
+                    }
+                }
+            }
+        }
+    }
+
+    val activeCount = amount.toInt().coerceIn(10, maxFlakes)
+    val darkRimColor = Color(0xFF1E3A5A)
+    val lightBodyColor = Color(0xFF72ACE3)
+    val darkGlowColor = Color(0xFF9AD0FF)
+    val photoShadowColor = Color(0xFF0E1D30)
+    val brightSnowColor = Color(0xFFF6FAFF)
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        // Read frameTick so Canvas redraws each animation frame
+        @Suppress("UNUSED_EXPRESSION")
+        frameTick
+
+        val w = size.width
+        val h = size.height
+        val densityPx = density
+        val count = activeCount.coerceAtMost(flakes.size)
+
+        val scaleFactor = sizeMultiplier.coerceIn(0.4f, 3.0f)
+
+        for (i in 0 until count) {
+            val f = flakes[i]
+            val sway = kotlin.math.sin((elapsedSec * f.driftFreq + f.phase).toDouble()).toFloat() * f.driftAmpNorm
+            val cx = ((f.xNorm + sway) % 1f).let { if (it < 0f) it + 1f else it } * w
+            val cy = f.yNorm * h
+            val r = f.radiusDp * densityPx * scaleFactor
+            val center = Offset(cx, cy)
+
+            if (isLightBackground) {
+                drawCircle(
+                    color = darkRimColor.copy(alpha = f.alpha * 0.45f),
+                    radius = r * 1.28f,
+                    center = center
+                )
+                drawCircle(
+                    color = lightBodyColor.copy(alpha = f.alpha * 0.78f),
+                    radius = r,
+                    center = center
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = f.alpha * 0.90f),
+                    radius = r * 0.45f,
+                    center = center
+                )
+            } else {
+                if (isPhotoBackground) {
+                    drawCircle(
+                        color = photoShadowColor.copy(alpha = f.alpha * 0.42f),
+                        radius = r * 1.38f,
+                        center = Offset(cx, cy + 0.6f * densityPx)
+                    )
+                } else {
+                    drawCircle(
+                        color = darkRimColor.copy(alpha = f.alpha * 0.25f),
+                        radius = r * 1.35f,
+                        center = center
+                    )
+                    drawCircle(
+                        color = darkGlowColor.copy(alpha = f.alpha * 0.22f),
+                        radius = r * 1.6f,
+                        center = center
+                    )
+                }
+                drawCircle(
+                    color = brightSnowColor.copy(alpha = f.alpha * 0.90f),
+                    radius = r,
+                    center = center
+                )
+            }
+
+            if (f.isCrystal && r >= 2.6f * densityPx) {
+                val arm = r * 1.85f
+                val strokeColor = if (isLightBackground) {
+                    darkRimColor.copy(alpha = f.alpha * 0.45f)
+                } else {
+                    brightSnowColor.copy(alpha = f.alpha * 0.75f)
+                }
+                val strokeW = (0.9f * densityPx * scaleFactor.coerceIn(0.7f, 1.8f)).coerceAtLeast(1f)
+                val rotBase = elapsedSec * 0.35f + f.phase
+                for (ray in 0 until 3) {
+                    val angle = rotBase + ray * (Math.PI.toFloat() / 3f)
+                    val dx = kotlin.math.cos(angle.toDouble()).toFloat() * arm
+                    val dy = kotlin.math.sin(angle.toDouble()).toFloat() * arm
+                    drawLine(
+                        color = strokeColor,
+                        start = Offset(cx - dx, cy - dy),
+                        end = Offset(cx + dx, cy + dy),
+                        strokeWidth = strokeW
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GarlandOverlay(
+    speedMultiplier: Float = 1.0f,
+    sizeMultiplier: Float = 1.0f,
+    targetFps: Int = 60,
+    isLightBackground: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val currentSpeed by rememberUpdatedState(speedMultiplier.coerceIn(0.25f, 3.5f))
+    val currentTargetFps by rememberUpdatedState(targetFps.coerceIn(10, 120))
+    var phaseSec by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        var lastUpdateNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastUpdateNanos == 0L) {
+                    lastUpdateNanos = nanos
+                } else {
+                    val minFrameIntervalNanos = 1_000_000_000L / currentTargetFps.toLong()
+                    val elapsedNanos = nanos - lastUpdateNanos
+                    if (elapsedNanos >= minFrameIntervalNanos) {
+                        val dt = (elapsedNanos / 1_000_000_000f).coerceIn(0f, 0.1f)
+                        phaseSec += dt * currentSpeed
+                        lastUpdateNanos = nanos
+                    }
+                }
+            }
+        }
+    }
+
+    val palette = remember(isLightBackground) {
+        if (isLightBackground) {
+            listOf(
+                Color(0xFFE53935), // rich red
+                Color(0xFFFB8C00), // warm amber
+                Color(0xFF2E7D32), // emerald green
+                Color(0xFF1E88E5), // sapphire blue
+                Color(0xFF8E24AA), // royal violet
+                Color(0xFFD81B60)  // raspberry pink
+            )
+        } else {
+            listOf(
+                Color(0xFFFF4D5A), // coral red
+                Color(0xFFFFC940), // warm gold
+                Color(0xFF3EE577), // mint green
+                Color(0xFF33C9FF), // ice cyan
+                Color(0xFFB878FF), // bright lavender
+                Color(0xFFFF62B0)  // soft magenta
+            )
+        }
+    }
+    val wireColor = if (isLightBackground) Color(0xFF36413C).copy(alpha = 0.72f) else Color(0xFF5D7A66).copy(alpha = 0.78f)
+    val capColor = if (isLightBackground) Color(0xFF262D2A) else Color(0xFF535F59)
+    val scaleFactor = sizeMultiplier.coerceIn(0.5f, 1.8f)
+    val canvasHeight = (30f + 16f * scaleFactor).dp
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(canvasHeight)
+    ) {
+        val w = size.width
+        val densityPx = density
+        val widthDp = w / densityPx
+        if (widthDp <= 1f) return@Canvas
+
+        // Responsive number of gentle swags for phones, foldables, and tablets
+        val numSwags = kotlin.math.round(widthDp / 185f).toInt().coerceIn(2, 8)
+        val swagWidth = w / numSwags
+        val swagWidthDp = widthDp / numSwags
+
+        val peakY = 2f * densityPx
+        val droopDp = (10f + (swagWidthDp - 140f) * 0.04f).coerceIn(10f, 15f)
+        val droop = droopDp * densityPx
+        val cordLen = (2.6f + 0.8f * scaleFactor) * densityPx
+        val bulbRx = (3.3f * scaleFactor) * densityPx
+        val bulbRy = (4.5f * scaleFactor) * densityPx
+        val capW = bulbRx * 1.15f
+        val capH = (2.4f * scaleFactor) * densityPx
+        val wireStroke = (1.5f * densityPx).coerceAtLeast(1.2f)
+
+        val effectiveSpacingDp = maxOf(36f, 3.6f * (4.2f * scaleFactor))
+        val bulbsPerSwag = kotlin.math.round(swagWidthDp / effectiveSpacingDp).toInt().coerceIn(3, 8)
+
+        // Draw continuous sagging wire path across the entire width
+        val wirePath = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, peakY)
+            for (s in 0 until numSwags) {
+                val x0 = s * swagWidth
+                val xMid = x0 + swagWidth * 0.5f
+                val x1 = x0 + swagWidth
+                quadraticBezierTo(xMid, peakY + 2f * droop, x1, peakY)
+            }
+        }
+        drawPath(
+            path = wirePath,
+            color = wireColor,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = wireStroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        )
+
+        val colorStepFloat = phaseSec * 0.9f
+        val baseIdx = kotlin.math.floor(colorStepFloat).toInt()
+        val frac = colorStepFloat - baseIdx
+        // Smooth ease-in-out crossfade between consecutive colors
+        val smoothFrac = frac * frac * (3f - 2f * frac)
+
+        var globalBulbIdx = 0
+        for (s in 0 until numSwags) {
+            val x0 = s * swagWidth
+            for (b in 0 until bulbsPerSwag) {
+                val t = if (bulbsPerSwag == 1) 0.5f else 0.11f + (0.78f * b / (bulbsPerSwag - 1))
+                val attachX = x0 + swagWidth * t
+                val attachY = peakY + 4f * droop * t * (1f - t)
+                val capTopY = attachY + cordLen
+                val bulbCenterY = capTopY + capH + bulbRy * 0.85f
+
+                val c1 = palette[((globalBulbIdx + baseIdx) % palette.size + palette.size) % palette.size]
+                val c2 = palette[((globalBulbIdx + baseIdx + 1) % palette.size + palette.size) % palette.size]
+                val bulbColor = androidx.compose.ui.graphics.lerp(c1, c2, smoothFrac)
+                val twinkle = 0.86f + 0.14f * kotlin.math.sin((phaseSec * 2.4f + globalBulbIdx * 1.37f).toDouble()).toFloat()
+
+                // Tiny hanging lead from wire to socket cap
+                drawLine(
+                    color = wireColor,
+                    start = Offset(attachX, attachY),
+                    end = Offset(attachX, capTopY),
+                    strokeWidth = (1.1f * densityPx).coerceAtLeast(1f)
+                )
+
+                // Soft outer glow halo
+                val glowAlpha = if (isLightBackground) 0.24f * twinkle else 0.30f * twinkle
+                drawCircle(
+                    color = bulbColor.copy(alpha = glowAlpha),
+                    radius = bulbRy * 1.95f,
+                    center = Offset(attachX, bulbCenterY)
+                )
+                drawCircle(
+                    color = bulbColor.copy(alpha = glowAlpha * 1.25f),
+                    radius = bulbRy * 1.32f,
+                    center = Offset(attachX, bulbCenterY)
+                )
+
+                // Subtle rim on light backgrounds so bright amber/cyan stay crisp
+                if (isLightBackground) {
+                    drawOval(
+                        color = Color(0xFF1F2A26).copy(alpha = 0.22f),
+                        topLeft = Offset(attachX - bulbRx - 0.6f * densityPx, bulbCenterY - bulbRy - 0.4f * densityPx),
+                        size = androidx.compose.ui.geometry.Size(
+                            (bulbRx + 0.6f * densityPx) * 2f,
+                            (bulbRy + 0.4f * densityPx) * 2f
+                        )
+                    )
+                }
+
+                // Glowing bulb body
+                drawOval(
+                    color = bulbColor.copy(alpha = (0.90f * twinkle).coerceIn(0f, 1f)),
+                    topLeft = Offset(attachX - bulbRx, bulbCenterY - bulbRy),
+                    size = androidx.compose.ui.geometry.Size(bulbRx * 2f, bulbRy * 2f)
+                )
+
+                // Warm inner highlight glint
+                drawOval(
+                    color = Color.White.copy(alpha = 0.62f * twinkle),
+                    topLeft = Offset(attachX - bulbRx * 0.48f, bulbCenterY - bulbRy * 0.62f),
+                    size = androidx.compose.ui.geometry.Size(bulbRx * 0.72f, bulbRy * 0.72f)
+                )
+
+                // Socket cap above bulb
+                drawRoundRect(
+                    color = capColor,
+                    topLeft = Offset(attachX - capW * 0.5f, capTopY),
+                    size = androidx.compose.ui.geometry.Size(capW, capH + 0.6f * densityPx),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.2f * densityPx, 1.2f * densityPx)
+                )
+
+                globalBulbIdx++
+            }
+        }
+    }
+}
+
 object IntroVideoPreviewTrigger {
     var requestReplay by mutableStateOf(false)
 }
@@ -1062,6 +1413,15 @@ fun MinimalistApp() {
     var bgContrast by remember { mutableStateOf(sharedPreferences.getFloat("bgContrast", 1f)) }
     var bgSaturation by remember { mutableStateOf(sharedPreferences.getFloat("bgSaturation", 1f)) }
     var bgWarmth by remember { mutableStateOf(sharedPreferences.getFloat("bgWarmth", 0f)) }
+    var snowfallEnabled by remember { mutableStateOf(sharedPreferences.getBoolean("snowfall_enabled", false)) }
+    var snowfallAmount by remember { mutableStateOf(sharedPreferences.getFloat("snowfall_amount", 60f)) }
+    var snowfallSize by remember { mutableStateOf(sharedPreferences.getFloat("snowfall_size", 1.0f)) }
+    var snowfallFps by remember { mutableStateOf(sharedPreferences.getFloat("snowfall_fps", 60f)) }
+    var snowfallSpeed by remember { mutableStateOf(sharedPreferences.getFloat("snowfall_speed", 1.0f)) }
+    var garlandEnabled by remember { mutableStateOf(sharedPreferences.getBoolean("garland_enabled", false)) }
+    var garlandSpeed by remember { mutableStateOf(sharedPreferences.getFloat("garland_speed", 1.0f)) }
+    var garlandSize by remember { mutableStateOf(sharedPreferences.getFloat("garland_size", 1.0f)) }
+    var garlandFps by remember { mutableStateOf(sharedPreferences.getFloat("garland_fps", 60f)) }
 
     androidx.compose.runtime.DisposableEffect(sharedPreferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
@@ -1070,6 +1430,15 @@ fun MinimalistApp() {
                 "bgContrast" -> bgContrast = sp.getFloat("bgContrast", 1f)
                 "bgSaturation" -> bgSaturation = sp.getFloat("bgSaturation", 1f)
                 "bgWarmth" -> bgWarmth = sp.getFloat("bgWarmth", 0f)
+                "snowfall_enabled" -> snowfallEnabled = sp.getBoolean("snowfall_enabled", false)
+                "snowfall_amount" -> snowfallAmount = sp.getFloat("snowfall_amount", 60f)
+                "snowfall_size" -> snowfallSize = sp.getFloat("snowfall_size", 1.0f)
+                "snowfall_speed" -> snowfallSpeed = sp.getFloat("snowfall_speed", 1.0f)
+                "snowfall_fps" -> snowfallFps = sp.getFloat("snowfall_fps", 60f)
+                "garland_enabled" -> garlandEnabled = sp.getBoolean("garland_enabled", false)
+                "garland_speed" -> garlandSpeed = sp.getFloat("garland_speed", 1.0f)
+                "garland_size" -> garlandSize = sp.getFloat("garland_size", 1.0f)
+                "garland_fps" -> garlandFps = sp.getFloat("garland_fps", 60f)
             }
         }
         sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
@@ -1536,6 +1905,45 @@ fun MinimalistApp() {
                     }
                 }
             }
+        }
+
+        if (snowfallEnabled) {
+            val isPhotoBg = bgMode == "Gallery" && bgImageUri != null && styleType != StyleType.Techno
+            val snowBgIsLight = when {
+                styleType == StyleType.Techno -> false
+                isPhotoBg -> false
+                bgMode == "Gradient" -> !effectiveIsDarkTheme
+                else -> actualBg.luminance() > 0.50f
+            }
+            SnowfallOverlay(
+                amount = snowfallAmount,
+                sizeMultiplier = snowfallSize,
+                speedMultiplier = snowfallSpeed,
+                targetFps = snowfallFps.toInt(),
+                isLightBackground = snowBgIsLight,
+                isPhotoBackground = isPhotoBg,
+                modifier = Modifier.fillMaxSize().zIndex(200f)
+            )
+        }
+
+        if (garlandEnabled) {
+            val isPhotoBgForGarland = bgMode == "Gallery" && bgImageUri != null && styleType != StyleType.Techno
+            val garlandBgIsLight = when {
+                styleType == StyleType.Techno -> false
+                isPhotoBgForGarland -> false
+                bgMode == "Gradient" -> !effectiveIsDarkTheme
+                else -> actualBg.luminance() > 0.50f
+            }
+            GarlandOverlay(
+                speedMultiplier = garlandSpeed,
+                sizeMultiplier = garlandSize,
+                targetFps = garlandFps.toInt(),
+                isLightBackground = garlandBgIsLight,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .zIndex(210f)
+            )
         }
 
         if (navMode == NavigationMode.Hold) {
@@ -15217,6 +15625,389 @@ fun MinCustomizationView(
                         uncheckedBorderColor = MinBorder
                     )
                 )
+            }
+            var snowfallEnabled by remember {
+                mutableStateOf(displayPrefs.getBoolean("snowfall_enabled", false))
+            }
+            var snowfallAmount by remember {
+                mutableStateOf(displayPrefs.getFloat("snowfall_amount", 60f))
+            }
+            var snowfallSize by remember {
+                mutableStateOf(displayPrefs.getFloat("snowfall_size", 1.0f))
+            }
+            var snowfallSpeed by remember {
+                mutableStateOf(displayPrefs.getFloat("snowfall_speed", 1.0f))
+            }
+            var snowfallFps by remember {
+                mutableStateOf(displayPrefs.getFloat("snowfall_fps", 60f))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        "Снегопад",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MinTextPrimary,
+                        style = androidx.compose.material3.LocalTextStyle.current.copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Simple)
+                    )
+                    Text(
+                        if (snowfallEnabled) "Снег на фоне во всех разделах" else "Падающие снежинки на заднем фоне",
+                        fontSize = 13.sp,
+                        color = MinTextSecondary
+                    )
+                }
+                Switch(
+                    checked = snowfallEnabled,
+                    onCheckedChange = { enabled ->
+                        AppHapticManager.playClick()
+                        snowfallEnabled = enabled
+                        displayPrefs.edit().putBoolean("snowfall_enabled", enabled).apply()
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = currentAccent,
+                        checkedTrackColor = currentAccent.copy(alpha = 0.35f),
+                        checkedBorderColor = currentAccent,
+                        uncheckedThumbColor = MinTextSecondary,
+                        uncheckedTrackColor = MinBg,
+                        uncheckedBorderColor = MinBorder
+                    )
+                )
+            }
+            AnimatedVisibility(visible = snowfallEnabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Количество снега",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            "${snowfallAmount.toInt()}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = snowfallAmount,
+                        onValueChange = { value ->
+                            snowfallAmount = value
+                            displayPrefs.edit().putFloat("snowfall_amount", value).apply()
+                        },
+                        valueRange = 15f..150f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Размер снежинок",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            "${(snowfallSize * 100).toInt()}%",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = snowfallSize,
+                        onValueChange = { value ->
+                            snowfallSize = value
+                            displayPrefs.edit().putFloat("snowfall_size", value).apply()
+                        },
+                        valueRange = 0.5f..2.2f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Скорость падения",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            String.format(java.util.Locale.US, "%.1f×", snowfallSpeed),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = snowfallSpeed,
+                        onValueChange = { value ->
+                            snowfallSpeed = value
+                            displayPrefs.edit().putFloat("snowfall_speed", value).apply()
+                        },
+                        valueRange = 0.3f..3.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Кадров в секунду",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            "${snowfallFps.toInt()} FPS",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = snowfallFps,
+                        onValueChange = { value ->
+                            val roundedFps = kotlin.math.round(value).coerceIn(15f, 120f)
+                            snowfallFps = roundedFps
+                            displayPrefs.edit().putFloat("snowfall_fps", roundedFps).apply()
+                        },
+                        valueRange = 15f..120f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            AppHapticManager.playClick()
+                            snowfallAmount = 60f
+                            snowfallSize = 1.0f
+                            snowfallSpeed = 1.0f
+                            snowfallFps = 60f
+                            displayPrefs.edit()
+                                .putFloat("snowfall_amount", 60f)
+                                .putFloat("snowfall_size", 1.0f)
+                                .putFloat("snowfall_speed", 1.0f)
+                                .putFloat("snowfall_fps", 60f)
+                                .apply()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MinBorder)
+                    ) {
+                        Text("Сбросить настройки", color = MinTextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            var garlandEnabled by remember {
+                mutableStateOf(displayPrefs.getBoolean("garland_enabled", false))
+            }
+            var garlandSpeed by remember {
+                mutableStateOf(displayPrefs.getFloat("garland_speed", 1.0f))
+            }
+            var garlandSize by remember {
+                mutableStateOf(displayPrefs.getFloat("garland_size", 1.0f))
+            }
+            var garlandFps by remember {
+                mutableStateOf(displayPrefs.getFloat("garland_fps", 60f))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        "Гирлянда",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MinTextPrimary,
+                        style = androidx.compose.material3.LocalTextStyle.current.copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Simple)
+                    )
+                    Text(
+                        if (garlandEnabled) "Разноцветные фонарики вверху экрана" else "Украсить верх экрана гирляндой",
+                        fontSize = 13.sp,
+                        color = MinTextSecondary
+                    )
+                }
+                Switch(
+                    checked = garlandEnabled,
+                    onCheckedChange = { enabled ->
+                        AppHapticManager.playClick()
+                        garlandEnabled = enabled
+                        displayPrefs.edit().putBoolean("garland_enabled", enabled).apply()
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = currentAccent,
+                        checkedTrackColor = currentAccent.copy(alpha = 0.35f),
+                        checkedBorderColor = currentAccent,
+                        uncheckedThumbColor = MinTextSecondary,
+                        uncheckedTrackColor = MinBg,
+                        uncheckedBorderColor = MinBorder
+                    )
+                )
+            }
+            AnimatedVisibility(visible = garlandEnabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Скорость переключения",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            String.format(java.util.Locale.US, "%.1f×", garlandSpeed),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = garlandSpeed,
+                        onValueChange = { value ->
+                            garlandSpeed = value
+                            displayPrefs.edit().putFloat("garland_speed", value).apply()
+                        },
+                        valueRange = 0.3f..3.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Размер фонариков",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            "${(garlandSize * 100).toInt()}%",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = garlandSize,
+                        onValueChange = { value ->
+                            garlandSize = value
+                            displayPrefs.edit().putFloat("garland_size", value).apply()
+                        },
+                        valueRange = 0.5f..1.8f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Кадров в секунду",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MinTextSecondary
+                        )
+                        Text(
+                            "${garlandFps.toInt()} FPS",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = currentAccent
+                        )
+                    }
+                    Slider(
+                        value = garlandFps,
+                        onValueChange = { value ->
+                            val roundedFps = kotlin.math.round(value).coerceIn(15f, 120f)
+                            garlandFps = roundedFps
+                            displayPrefs.edit().putFloat("garland_fps", roundedFps).apply()
+                        },
+                        valueRange = 15f..120f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = currentAccent,
+                            activeTrackColor = currentAccent,
+                            inactiveTrackColor = MinBorder
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            AppHapticManager.playClick()
+                            garlandSpeed = 1.0f
+                            garlandSize = 1.0f
+                            garlandFps = 60f
+                            displayPrefs.edit()
+                                .putFloat("garland_speed", 1.0f)
+                                .putFloat("garland_size", 1.0f)
+                                .putFloat("garland_fps", 60f)
+                                .apply()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MinBorder)
+                    ) {
+                        Text("Сбросить настройки", color = MinTextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(color = MinBorder, thickness = 1.dp)
